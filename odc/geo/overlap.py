@@ -2,6 +2,7 @@
 #
 # Copyright (c) 2015-2020 ODC Contributors
 # SPDX-License-Identifier: Apache-2.0
+import functools
 import math
 from dataclasses import dataclass
 from typing import Callable, Literal, Optional, Protocol, Sequence, Tuple, Union
@@ -9,7 +10,7 @@ from typing import Callable, Literal, Optional, Protocol, Sequence, Tuple, Union
 import numpy as np
 from affine import Affine
 
-from .crs import SomeCRS
+from .crs import CRS, SomeCRS
 from .gcp import GCPGeoBox
 from .geobox import GeoBox, GeoboxAnchor, GeoBoxBase, gbox_boundary
 from .math import (
@@ -108,7 +109,16 @@ class GbxPointTransform:
         self._tr = src.crs.transformer_to_crs(dst.crs)
         self._clamps: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
         if src.crs.geographic:
-            self._clamps = ((-180, 180), (-90, 90))
+            range_x = (-180.0, 180.0)
+            if isinstance(src, GeoBox):
+                # If the overlap of 180/-180 is more than a rounding error then
+                # the geobox is deliberately crossing the antimeridian and
+                # projecting those longitudes should work fine
+                bbox, tol = src.boundingbox, abs(src.resolution.x)
+                if bbox.left < -180 - tol or bbox.right > 180 + tol:
+                    # Don't clamp the range for antimeridian-crossing geoboxes
+                    range_x = (-math.inf, math.inf)
+            self._clamps = (range_x, (-90, 90))
 
     @property
     def back(self) -> "GbxPointTransform":
@@ -399,6 +409,57 @@ def _can_paste(
     return True, None
 
 
+@functools.lru_cache(maxsize=64)
+def _world_width(crs: CRS) -> Optional[float]:
+    """
+    Distance along X axis of the CRS equivalent to 360 degrees of longitude.
+
+    :returns: ``None`` for projections that do not wrap around the world along X.
+    """
+    if crs.geographic:
+        return 360.0
+
+    # X has to be the same linear function of longitude at any latitude, other
+    # than for a single jump where projection wraps around.
+    lon = np.linspace(-170, 170, 35)
+    tr = CRS("EPSG:4326").transformer_to_crs(crs)
+    with np.errstate(invalid="ignore"):  # inf where projection is not valid
+        dx = np.diff([tr(lon, np.full_like(lon, lat))[0] for lat in (0, 30)], axis=1)
+    step = float(np.median(dx))
+    if not np.isfinite(step) or step == 0:
+        return None
+    if (~np.isclose(dx, step, rtol=1e-6)).sum(axis=1).max() > 1:
+        return None
+    return abs(step) * 36
+
+
+def _unwrap_lon(xy: np.ndarray, gbox: GeoBoxBase) -> np.ndarray:
+    """
+    Undo longitude wrapping of pixel coordinates.
+
+    Points projected into geographic, Mercator and similar projections get
+    their longitude wrapped to a 360 degree range, so a shape that crosses the
+    edge of that range (usually the antimeridian) ends up split across opposite
+    ends of the world. Shift each point by a whole number of world widths so
+    that it lands as close as possible to the geobox center.
+
+    :param xy: ``Nx2`` array of pixel coordinates in ``gbox``
+    """
+    if not isinstance(gbox, GeoBox) or gbox.crs is None:
+        return xy
+    width = _world_width(gbox.crs)
+    if width is None:
+        return xy
+
+    # pixel offset equivalent to 360 degrees of longitude
+    world = np.asarray((~gbox.affine) * (width, 0.0)) - (~gbox.affine) * (0.0, 0.0)
+    center = (gbox.shape.x / 2, gbox.shape.y / 2)
+
+    with np.errstate(invalid="ignore"):
+        n = np.round(((xy - center) @ world) / (world @ world))
+    return xy - np.nan_to_num(n)[:, np.newaxis] * world
+
+
 def _relative_rois(
     src: GeoBoxBase,
     dst: GeoBoxBase,
@@ -408,7 +469,9 @@ def _relative_rois(
     align: Optional[int],
 ):
     _XY = tr.back(unstack_xy(gbox_boundary(dst, pts_per_side)))
-    roi_src = roi_from_points(stack_xy(_XY), src.shape, padding, align=align)
+    roi_src = roi_from_points(
+        _unwrap_lon(stack_xy(_XY), src), src.shape, padding, align=align
+    )
 
     if roi_is_empty(roi_src):
         return (roi_src, np.s_[0:0, 0:0])
@@ -417,7 +480,7 @@ def _relative_rois(
     xy = tr(unstack_xy(roi_boundary(roi_src, pts_per_side)))
 
     # `padding=0` is to avoid adding padding twice
-    roi_dst = roi_from_points(stack_xy(xy), dst.shape, padding=0)
+    roi_dst = roi_from_points(_unwrap_lon(stack_xy(xy), dst), dst.shape, padding=0)
     return (roi_src, roi_dst)
 
 
