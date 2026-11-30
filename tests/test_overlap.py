@@ -12,11 +12,19 @@ from affine import Affine
 from odc.geo import CRS, AnchorEnum, geom, res_, resyx_, wh_, xy_
 from odc.geo.geobox import GeoBox, scaled_down_geobox
 from odc.geo.gridspec import GridSpec
-from odc.geo.math import affine_from_pts, decompose_rws, is_affine_st, stack_xy
+from odc.geo.math import (
+    affine_from_pts,
+    decompose_rws,
+    is_affine_st,
+    stack_xy,
+    unstack_xy,
+)
 from odc.geo.overlap import (
     LinearPointTransform,
     ReprojectInfo,
     _can_paste,
+    _unwrap_lon,
+    _world_width,
     compute_axis_overlap,
     compute_output_geobox,
     compute_reproject_roi,
@@ -24,6 +32,7 @@ from odc.geo.overlap import (
     native_pix_transform,
 )
 from odc.geo.roi import (
+    roi_boundary,
     roi_is_empty,
     roi_normalise,
     roi_shape,
@@ -515,3 +524,119 @@ def test_compute_output_geobox() -> None:
     # test bad input
     with pytest.raises(ValueError):
         _ = compute_output_geobox(src, "epsg:6933", resolution="bad-one")
+
+
+def test_compute_reproject_roi_antimeridian() -> None:
+    # 3 degree lon/lat tiles either side of the antimeridian
+    east = GeoBox((360, 360), Affine(1 / 120, 0, 177, 0, -1 / 120, -15), "epsg:4326")
+    west = GeoBox((360, 360), Affine(1 / 120, 0, -180, 0, -1 / 120, -15), "epsg:4326")
+
+    # Pacific centered mercator, 0.5 degrees either side of the antimeridian
+    x180, _ = geom.point(180, -16, "epsg:4326").to_crs("epsg:3832").coords[0]
+    res = 1000
+    nx = int(x180 * 0.5 / 30 / res)
+    merc = GeoBox(
+        (80, 2 * nx), Affine(res, 0, x180 - nx * res, 0, -res, -1_750_000), "epsg:3832"
+    )
+
+    # geographic source, destination straddles the antimeridian
+    rr_e = compute_reproject_roi(east, merc)
+    rr_w = compute_reproject_roi(west, merc)
+    # allow for a pixel of padding at the antimeridian
+    assert rr_e.roi_dst[1].start == 0 and nx <= rr_e.roi_dst[1].stop <= nx + 1
+    assert nx - 1 <= rr_w.roi_dst[1].start <= nx and rr_w.roi_dst[1].stop == 2 * nx
+    assert rr_e.roi_src[1].stop == east.shape.x
+    assert rr_w.roi_src[1].start == 0
+    assert 55 <= rr_e.roi_src[1].stop - rr_e.roi_src[1].start <= 65  # ~0.5 degrees
+    assert 55 <= rr_w.roi_src[1].stop - rr_w.roi_src[1].start <= 65
+
+    # geographic destination, source straddles the antimeridian
+    rr_e = compute_reproject_roi(merc, east)
+    rr_w = compute_reproject_roi(merc, west)
+    assert rr_e.roi_src[1].start == 0 and nx <= rr_e.roi_src[1].stop <= nx + 2
+    assert nx - 2 <= rr_w.roi_src[1].start <= nx and rr_w.roi_src[1].stop == 2 * nx
+    assert rr_e.roi_dst[1].stop == east.shape.x
+    assert rr_w.roi_dst[1].start == 0
+    assert 55 <= rr_e.roi_dst[1].stop - rr_e.roi_dst[1].start <= 65
+    assert 55 <= rr_w.roi_dst[1].stop - rr_w.roi_dst[1].start <= 65
+
+
+@pytest.mark.parametrize(
+    "crs, expect",
+    [
+        ("epsg:4326", 360),
+        ("epsg:3857", 2 * 20037508.342789244),
+        ("epsg:3832", 2 * 20037508.342789244),
+        ("epsg:32701", None),
+        ("epsg:3577", None),
+        ("epsg:3031", None),
+        ("ESRI:54008", None),  # sinusoidal
+    ],
+)
+def test_world_width(crs, expect) -> None:
+    assert _world_width(CRS(crs)) == (None if expect is None else pytest.approx(expect))
+
+
+def _dst_overlap(src: GeoBox, dst: GeoBox):
+    # brute force: bounding box of dst pixels with centers inside of src
+    tr = dst.crs.transformer_to_crs(src.crs)
+    yy, xx = np.mgrid[: dst.shape.y, : dst.shape.x] + 0.5
+    x, y = (~src.affine) * tr(*(dst.affine * (xx, yy)))
+    inside = (x > 0) & (x < src.shape.x) & (y > 0) & (y < src.shape.y)
+    ny, nx = (np.flatnonzero(inside.any(axis=a)) for a in (1, 0))
+    return slice(ny[0], ny[-1] + 1), slice(nx[0], nx[-1] + 1)
+
+
+@pytest.mark.parametrize(
+    "dst",
+    [
+        # web mercator tiles either side of the antimeridian, from PR #183
+        GeoBox(
+            (256, 256),
+            Affine(
+                76.43702828517416,
+                0.0,
+                20017940.46354824,
+                0.0,
+                -76.43702828518872,
+                -1976355.8033415154,
+            ),
+            "EPSG:3857",
+        ),
+        GeoBox(
+            (256, 256),
+            Affine(
+                152.87405657034833,
+                0.0,
+                -20037508.342789244,
+                0.0,
+                -152.87405657034833,
+                -1995923.6825825237,
+            ),
+            "EPSG:3857",
+        ),
+        # and one that straddles it in lon/lat
+        GeoBox((300, 400), Affine(0.002, 0, 179.6, 0, -0.002, -17.2), "EPSG:4326"),
+        # lon/lat that starts at the antimeridian and extends past it
+        GeoBox((300, 400), Affine(0.002, 0, 180, 0, -0.002, -17.2), "EPSG:4326"),
+        GeoBox((300, 400), Affine(0.002, 0, -180.8, 0, -0.002, -17.2), "EPSG:4326"),
+    ],
+)
+def test_compute_reproject_roi_antimeridian_utm(dst: GeoBox) -> None:
+    # issue 176: Sentinel-2 tile that crosses the antimeridian
+    src = GeoBox(
+        (10980, 10980), Affine(10.0, 0.0, 99960.0, 0.0, -10.0, 8100040.0), "EPSG:32701"
+    )
+    pad = 5  # dst pixels
+
+    rr = compute_reproject_roi(src, dst)
+    for got, expect in zip(rr.roi_dst, _dst_overlap(src, dst)):
+        assert got.start <= expect.start and got.stop >= expect.stop
+        assert got.start >= expect.start - pad and got.stop <= expect.stop + pad
+
+    # everything in src we need to read should project into or near roi_dst
+    xy = _unwrap_lon(stack_xy(rr.transform(unstack_xy(roi_boundary(rr.roi_src)))), dst)
+    # (not exact: src roi is a bounding box in a rotated grid)
+    pad = 26
+    assert xy[:, 0].min() >= -pad and xy[:, 0].max() <= dst.shape.x + pad
+    assert xy[:, 1].min() >= -pad and xy[:, 1].max() <= dst.shape.y + pad
