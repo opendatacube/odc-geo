@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import numpy as np
 import pytest
+import shapely
 import xarray as xr
 
 from odc.geo import geom
@@ -543,6 +544,43 @@ def test_xr_reproject(xx_epsg4326: xr.DataArray) -> None:
 
     with pytest.raises(ValueError):
         _ = xr.Dataset().odc.reproject("utm")
+
+
+@pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
+@pytest.mark.parametrize("legacy_geos", [False, True], ids=["native-geos", "geos-3.9"])
+def test_xr_reproject_dask_keeps_chunks_along_curved_edges(
+    resampling: str, legacy_geos: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if legacy_geos:
+        monkeypatch.setattr(shapely, "geos_version", (3, 9, 0))
+
+        def unavailable_segmentize(*args):
+            pytest.fail("Shapely's segmentize requires GEOS 3.10")
+
+        monkeypatch.setattr(shapely, "segmentize", unavailable_segmentize)
+
+    src = GeoBox.from_bbox(
+        (-1_150_000, -550_000, -390_000, 550_000),
+        "epsg:3031",
+        resolution=10_000,
+        tight=True,
+    )
+    dst = GeoBox.from_bbox(
+        (-120, -85, -60, -80), "epsg:4326", resolution=0.5, tight=True
+    )
+    # The edge of the longitude/latitude tile at -80 degrees becomes a curve
+    # in the polar projection and intersects a source chunk outside its corners.
+    data = xr_zeros(src, dtype="float32") + 1
+    expected = xr_reproject(data, dst, resampling=resampling, dst_nodata=np.nan)
+    assert np.isfinite(expected).all()
+    actual = xr_reproject(
+        data.chunk(x=16, y=16),
+        dst,
+        resampling=resampling,
+        dst_nodata=np.nan,
+        chunks=dst.shape.yx,
+    ).compute()
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_xr_reproject_always_xy(xx_epsg4326: xr.DataArray) -> None:

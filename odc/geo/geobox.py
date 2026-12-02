@@ -24,6 +24,7 @@ from typing import (
 )
 
 import numpy
+import shapely
 from affine import Affine
 
 from . import geom
@@ -1598,9 +1599,25 @@ class GeoboxTiles:
         xy_chunks_with_data = list(self.tiles(src_footprint))
         deps: Dict[Tuple[int, int], List[Tuple[int, int]]] = {}
 
+        source_crs = src.base.crs
+        native_segmentize = shapely.geos_version >= (3, 10, 0)
         for idx in xy_chunks_with_data:
             geobox = self[idx]
-            deps[idx] = list(src.tiles(geobox.extent))
+            footprint = geobox.extent
+            if source_crs is not None and footprint.crs != source_crs:
+                # Project points along the edges so curved edges can reach source tiles.
+                resolution = geobox._reproject_resolution()
+                if resolution > 0:
+                    if native_segmentize:
+                        footprint = Geometry(
+                            shapely.segmentize(footprint.geom, resolution),
+                            footprint.crs,
+                        )
+                    else:
+                        # Shapely 2.1 also supports GEOS 3.9.
+                        footprint = footprint.segmented(resolution)
+                footprint = footprint.to_crs(source_crs, check_and_fix=True)
+            deps[idx] = list(src.tiles(footprint))
 
         return deps
 
