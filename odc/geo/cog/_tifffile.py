@@ -359,6 +359,20 @@ def _compress_cog_tile(encoder, block, idx: int) -> list[tuple]:
     return [(encoder(block), idx)]
 
 
+def _is_tile_aligned(
+    chunks: tuple[tuple[int, ...], ...], tile: tuple[int, ...]
+) -> bool:
+    """
+    Check that dask chunks map one-to-one onto tiles.
+
+    Every chunk must be exactly one tile long, except the last chunk along each
+    axis, which may be shorter.
+    """
+    return all(
+        all(c == t for c in cc[:-1]) and cc[-1] <= t for cc, t in zip(chunks, tile)
+    )
+
+
 def _compress_tiles(
     xx: xr.DataArray,
     meta: CogMeta,
@@ -393,12 +407,12 @@ def _compress_tiles(
             # else have 1 chunk per "sample"
             _chunks = (1, *meta.tile.yx)
 
-        if data.chunksize != _chunks:
+        if not _is_tile_aligned(data.chunks, _chunks):
             data = data.rechunk(_chunks)
     else:
         assert meta.num_planes == 1
         src_ydim = 0
-        if data.chunksize != meta.chunks:
+        if not _is_tile_aligned(data.chunks, meta.chunks):
             data = data.rechunk(meta.chunks)
 
     encoder = _mk_tile_compressor(meta, sample_idx)

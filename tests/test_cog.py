@@ -541,6 +541,44 @@ def test_cog_with_dask_smoke_test(gbox: GeoBox, tmp_path: Path, dtype) -> None:
 
 
 @pytest.mark.parametrize(
+    "chunks",
+    [
+        pytest.param({"y": (100, 256, 256, 256, 156)}, id="short-first-row-chunk"),
+        pytest.param({"x": (100, 256, 256, 256, 156)}, id="short-first-col-chunk"),
+        pytest.param({"y": (256, 200, 256, 256, 56)}, id="short-middle-row-chunk"),
+    ],
+)
+def test_cog_with_dask_irregular_chunks(
+    gbox: GeoBox, tmp_path: Path, chunks: dict
+) -> None:
+    # Irregular chunks, as left by slicing, flipping or concatenating, must not
+    # shift tiles in the output
+    gbox = gbox.zoom_to(1024)
+    img = xr_zeros(gbox, "float32", chunks=256)
+    img = (img + np.arange(img.size, dtype="float32").reshape(img.shape)).chunk(chunks)
+    assert max(img.data.chunksize) == 256
+
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(img, fname).compute()
+
+    with rio_open(fname) as src:
+        np.testing.assert_array_equal(src.read(1), img.values)
+
+
+def test_cog_with_dask_irregular_chunks_syx(gbox: GeoBox, tmp_path: Path) -> None:
+    gbox = gbox.zoom_to(1024)
+    img = xr_zeros(gbox, "float32", chunks=(1, 256, 256), time=["2000", "2001"])
+    img = img + np.arange(img.size, dtype="float32").reshape(img.shape)
+    img = img.chunk(y=(100, 256, 256, 256, 156))
+
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(img, fname).compute()
+
+    with rio_open(fname) as src:
+        np.testing.assert_array_equal(src.read(), img.values)
+
+
+@pytest.mark.parametrize(
     ("shape", "chunks"),
     [
         pytest.param((8000, 40), 512, id="one-block-wide"),
