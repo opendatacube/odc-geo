@@ -18,14 +18,18 @@ from datetime import datetime
 from typing import (
     Any,
     Callable,
+    Concatenate,
     Dict,
+    Generic,
     List,
     Literal,
     Optional,
+    ParamSpec,
     Set,
     Tuple,
     TypeVar,
     Union,
+    overload,
 )
 
 import numpy
@@ -62,7 +66,8 @@ if have.rasterio:
 
 XarrayObject = Union[xarray.DataArray, xarray.Dataset]
 XrT = TypeVar("XrT", xarray.DataArray, xarray.Dataset)
-F = TypeVar("F", bound=Callable)
+P = ParamSpec("P")
+R = TypeVar("R")
 SomeGeoBox = Union[GeoBox, GCPGeoBox]
 
 _DEFAULT_CRS_COORD_NAME = "spatial_ref"
@@ -339,9 +344,12 @@ def mask(
     .. seealso:: :py:meth:`odc.geo.xr.rasterize`
     """
     # Rasterise `poly` into geobox of `xx`
+    gbox = xx.odc.geobox
+    if not isinstance(gbox, GeoBox):
+        raise ValueError("Need geo-registered array with an affine GeoBox")
     rasterized = rasterize(
         poly=poly,
-        how=xx.odc.geobox,
+        how=gbox,
         all_touched=all_touched,
         value_inside=not invert,
     )
@@ -728,14 +736,45 @@ def _locate_geo_info(src: XarrayObject) -> GeoState:
     )
 
 
-def _wrap_op(method: F) -> F:
+def _wrap_op(
+    method: Callable[Concatenate[Any, P], R],
+) -> Callable[Concatenate[Any, P], R]:
     @functools.wraps(method, assigned=("__doc__",))
-    def wrapped(*args, **kw):
+    def wrapped(self: Any, *args: P.args, **kw: P.kwargs) -> R:
         # pylint: disable=protected-access
-        _self, *rest = args
-        return method(_self._xx, *rest, **kw)
+        return method(self._xx, *args, **kw)
 
-    return wrapped  # type: ignore
+    return wrapped
+
+
+class _WrapXrOp(Generic[P]):
+    def __init__(self, method: Callable[Concatenate[Any, P], Any]) -> None:
+        self._method = method
+        self.__doc__ = method.__doc__
+
+    @overload
+    def __get__(
+        self, instance: ODCExtension[xarray.DataArray], owner: Any = None
+    ) -> Callable[P, xarray.DataArray]: ...
+
+    @overload
+    def __get__(
+        self, instance: ODCExtension[xarray.Dataset], owner: Any = None
+    ) -> Callable[P, xarray.Dataset]: ...
+
+    @overload
+    def __get__(self, instance: None, owner: Any = None) -> "_WrapXrOp[P]": ...
+
+    def __get__(self, instance: Any, owner: Any = None) -> Any:
+        if instance is None:
+            return self
+
+        @functools.wraps(self._method, assigned=("__doc__",))
+        def wrapped(*args: P.args, **kw: P.kwargs) -> Any:
+            # pylint: disable=protected-access
+            return self._method(instance._xx, *args, **kw)
+
+        return wrapped
 
 
 def xr_reproject(
@@ -1054,12 +1093,14 @@ def _xr_reproject_da(
     return out
 
 
-class ODCExtension:
+class ODCExtension(Generic[XrT]):
     """
     ODC extension base class.
 
     Common accessors for both Array/Dataset.
     """
+
+    _xx: XrT
 
     def __init__(self, state: GeoState) -> None:
         self._state = state
@@ -1136,16 +1177,16 @@ class ODCExtension:
             return str(c.name)
         return None
 
-    mask = _wrap_op(mask)
-    crop = _wrap_op(crop)
+    mask = _WrapXrOp(mask)
+    crop = _WrapXrOp(crop)
 
     if have.rasterio:
         explore = _wrap_op(explore)
-        reproject = _wrap_op(xr_reproject)
+        reproject = _WrapXrOp(xr_reproject)
 
 
 @xarray.register_dataarray_accessor("odc")
-class ODCExtensionDa(ODCExtension):
+class ODCExtensionDa(ODCExtension[xarray.DataArray]):
     """
     ODC extension for :py:class:`xarray.DataArray`.
     """
@@ -1227,7 +1268,7 @@ class ODCExtensionDa(ODCExtension):
 
 
 @xarray.register_dataset_accessor("odc")
-class ODCExtensionDs(ODCExtension):
+class ODCExtensionDs(ODCExtension[xarray.Dataset]):
     """
     ODC extension for :py:class:`xarray.Dataset`.
     """
@@ -1263,7 +1304,7 @@ class ODCExtensionDs(ODCExtension):
 ODCExtensionDs.to_rgba.__doc__ = to_rgba.__doc__
 
 
-def _xarray_geobox(xx: XarrayObject) -> Optional[GeoBox]:
+def _xarray_geobox(xx: XarrayObject) -> Optional[SomeGeoBox]:
     if isinstance(xx, xarray.DataArray):
         return xx.odc.geobox
     for dv in xx.data_vars.values():
