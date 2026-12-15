@@ -16,6 +16,7 @@ from collections.abc import Hashable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Concatenate,
@@ -31,6 +32,9 @@ from typing import (
     Union,
     overload,
 )
+
+if TYPE_CHECKING:
+    from typing import Self
 
 import numpy
 import xarray
@@ -738,9 +742,9 @@ def _locate_geo_info(src: XarrayObject) -> GeoState:
 
 def _wrap_op(
     method: Callable[Concatenate[Any, P], R],
-) -> Callable[Concatenate[Any, P], R]:
+) -> Callable[Concatenate[ODCExtension[Any], P], R]:
     @functools.wraps(method, assigned=("__doc__",))
-    def wrapped(self: Any, *args: P.args, **kw: P.kwargs) -> R:
+    def wrapped(self: ODCExtension[Any], *args: P.args, **kw: P.kwargs) -> R:
         # pylint: disable=protected-access
         return method(self._xx, *args, **kw)
 
@@ -748,6 +752,16 @@ def _wrap_op(
 
 
 class _WrapXrOp(Generic[P]):
+    """
+    Descriptor wrapping Xarray type-preserving functions on :py:class:`ODCExtension`.
+
+    ``@functools.wraps`` alone cannot link a polymorphic ``XrT -> XrT`` function
+    to ``ODCExtension[XrT]`` at class definition time without collapsing ``XrT``
+    or losing the distinction between ``DataArray`` and ``Dataset``. Overloading
+    ``__get__`` defers resolution to attribute access on ``ODCExtensionDa`` /
+    ``ODCExtensionDs`` while preserving docstrings and signatures.
+    """
+
     def __init__(self, method: Callable[Concatenate[Any, P], Any]) -> None:
         self._method = method
         self.__doc__ = method.__doc__
@@ -763,7 +777,7 @@ class _WrapXrOp(Generic[P]):
     ) -> Callable[P, xarray.Dataset]: ...
 
     @overload
-    def __get__(self, instance: None, owner: Any = None) -> "_WrapXrOp[P]": ...
+    def __get__(self, instance: None, owner: Any = None) -> Self: ...
 
     def __get__(self, instance: Any, owner: Any = None) -> Any:
         if instance is None:
@@ -1100,10 +1114,9 @@ class ODCExtension(Generic[XrT]):
     Common accessors for both Array/Dataset.
     """
 
-    _xx: XrT
-
-    def __init__(self, state: GeoState) -> None:
+    def __init__(self, state: GeoState, xx: XrT) -> None:
         self._state = state
+        self._xx: XrT = xx
 
     @property
     def spatial_dims(self) -> Optional[Tuple[str, str]]:
@@ -1192,8 +1205,7 @@ class ODCExtensionDa(ODCExtension[xarray.DataArray]):
     """
 
     def __init__(self, xx: xarray.DataArray) -> None:
-        ODCExtension.__init__(self, _locate_geo_info(xx))
-        self._xx = xx
+        ODCExtension.__init__(self, _locate_geo_info(xx), xx)
 
     @property
     def uncached(self) -> "ODCExtensionDa":
@@ -1274,8 +1286,7 @@ class ODCExtensionDs(ODCExtension[xarray.Dataset]):
     """
 
     def __init__(self, ds: xarray.Dataset) -> None:
-        ODCExtension.__init__(self, _locate_geo_info(ds))
-        self._xx = ds
+        ODCExtension.__init__(self, _locate_geo_info(ds), ds)
 
     def reload(self) -> xarray.Dataset:
         """Reload geospatial state info in-place."""
