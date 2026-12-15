@@ -28,7 +28,7 @@ from odc.geo.cog._tifffile import (
 from odc.geo.geobox import GeoBox
 from odc.geo.gridspec import GridSpec
 from odc.geo.types import Unset, wh_
-from odc.geo.xr import xr_zeros
+from odc.geo.xr import wrap_xr, xr_zeros
 
 gbox_globe = GridSpec.web_tiles(0)[0, 0]
 _gbox = GeoBox.from_bbox((-10, -20, 15, 30), 4326, resolution=1)
@@ -538,6 +538,52 @@ def test_cog_with_dask_smoke_test(gbox: GeoBox, tmp_path: Path, dtype) -> None:
     fname = str(tmp_path / "cog-bandnames-incorrect.tif")
     with pytest.raises(ValueError):
         save_cog_with_dask(img, fname, compression="deflate", level=2)
+
+
+@pytest.mark.parametrize(
+    ("shape", "chunks"),
+    [
+        pytest.param((8000, 40), 512, id="one-block-wide"),
+        pytest.param((40, 8000), 512, id="one-block-tall"),
+        pytest.param((300, 40), 16, id="padding-past-several-blocks"),
+        pytest.param((512, 16), 64, id="one-pixel-wide-last-overview"),
+    ],
+)
+def test_cog_with_dask_narrow_raster(
+    gbox: GeoBox, tmp_path: Path, shape: tuple[int, int], chunks: int
+) -> None:
+    ny, nx = shape
+    data = da.arange(ny * nx, dtype="float32").reshape(shape).rechunk(chunks)
+    img = wrap_xr(data, gbox.zoom_to(shape), nodata=-9999)
+
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(img, fname).compute()
+
+    with rio_open(fname) as src:
+        got = src.read(1)
+    np.testing.assert_array_equal(got[:ny, :nx], img.values)
+    assert (got[ny:, :] == -9999).all() and (got[:, nx:] == -9999).all()
+
+
+@pytest.mark.parametrize("layout", ["SYX", "YXS"])
+def test_cog_with_dask_narrow_raster_bands(
+    gbox: GeoBox, tmp_path: Path, layout: str
+) -> None:
+    gbox = gbox.zoom_to((8000, 40))
+    ny, nx = gbox.shape.yx
+    if layout == "SYX":
+        data = da.arange(2 * ny * nx, dtype="float32").reshape(2, ny, nx)
+        img = wrap_xr(data.rechunk((1, 512, 512)), gbox, time=["2000", "2001"])
+    else:
+        data = da.arange(ny * nx, dtype="float32").reshape(ny, nx)
+        img = wrap_xr(data.rechunk(512), gbox).odc.colorize()
+    expected = img.transpose(..., *img.odc.spatial_dims).values
+
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(img, fname).compute()
+
+    with rio_open(fname) as src:
+        np.testing.assert_array_equal(src.read()[:, :ny, :nx], expected)
 
 
 @pytest.mark.parametrize(

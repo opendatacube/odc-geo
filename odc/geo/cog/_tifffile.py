@@ -213,6 +213,14 @@ def _make_empty_cog(
     metas: list[CogMeta] = []
 
     for tsz, idx in zip(_blocks, range(nlevels + 1)):
+        if idx == 0:
+            kw = {**opts_common, "extratags": extratags}
+        else:
+            im_shape = im_shape.shrink2()
+            if gbox is not None:
+                gbox = gbox.zoom_to(im_shape)
+            kw = {**opts_common, "subfiletype": FILETYPE.REDUCEDIMAGE}
+
         tile = norm_blocksize(tsz)
         meta = CogMeta(
             ax,
@@ -227,11 +235,6 @@ def _make_empty_cog(
             nodata=nodata,
         )
 
-        if idx == 0:
-            kw = {**opts_common, "extratags": extratags}
-        else:
-            kw = {**opts_common, "subfiletype": FILETYPE.REDUCEDIMAGE}
-
         tw.write(
             itertools.repeat(b""),
             shape=_sh(im_shape),
@@ -240,9 +243,6 @@ def _make_empty_cog(
         )
 
         metas.append(meta)
-        im_shape = im_shape.shrink2()
-        if gbox is not None:
-            gbox = gbox.zoom_to(im_shape)
 
     meta = metas[0]
     meta.overviews = tuple(metas[1:])
@@ -425,9 +425,14 @@ def _compress_tiles(
             return (src_data_name, 0, y, x)
         return (src_data_name, s, y, x)
 
+    # Padding can add tiles past the last block. They hold only padding, so they get
+    # an empty block, which the encoder fills to a whole tile with the nodata value.
+    ny, nx = data.numblocks[src_ydim : src_ydim + 2]
+    empty = np.empty((0,) * (2 if meta.axis == "SYX" else data.ndim), dtype=data.dtype)
+
     dsk: Any = {}
     for i, (s, y, x) in enumerate(meta.tidx(sample_idx)):
-        block = block_name(s, y, x)
+        block = block_name(s, y, x) if y < ny and x < nx else empty
         dsk[name, i] = (_compress_cog_tile, encoder, block, quote((scale_idx, s, y, x)))
 
     nparts = len(dsk)
