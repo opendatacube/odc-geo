@@ -444,8 +444,7 @@ def _pyramids_from_cog_metadata(
 
     for mm in cog_meta.overviews:
         gbox = mm.gbox
-        if gbox is None:
-            raise ValueError("Overview CogMeta must have a GeoBox")
+        assert gbox is not None
         out.append(
             out[-1].odc.reproject(gbox, chunks=mm.tile.yx, resampling=resampling)
         )
