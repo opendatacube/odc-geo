@@ -363,11 +363,8 @@ def write_cog(
     pix = geo_im.data
     geobox = geo_im.odc.geobox
 
-    if geobox is None:
-        raise ValueError("Need geo-registered array on input")
-
     if not isinstance(geobox, GeoBox):
-        raise ValueError("Need geo-registered array with an affine GeoBox")
+        raise ValueError("Need geo-registered array on input")
 
     return _write_cog(
         pix,
@@ -494,8 +491,7 @@ def write_cog_layers(
 
     pix = xx[0]
     gbox = pix.odc.geobox
-    if not isinstance(gbox, GeoBox):
-        raise ValueError("Need geo-registered array with an affine GeoBox")
+    assert isinstance(gbox, GeoBox)
     rio_opts = _default_cog_opts(
         blocksize=blocksize,
         shape=gbox.shape,
@@ -519,8 +515,7 @@ def write_cog_layers(
         # write each layer into mem image
         for img, m in zip(xx, mm):
             img_gbox = img.odc.geobox
-            if not isinstance(img_gbox, GeoBox):
-                raise ValueError("Need geo-registered array with an affine GeoBox")
+            assert isinstance(img_gbox, GeoBox)
             _write_cog(
                 img.data,
                 img_gbox,

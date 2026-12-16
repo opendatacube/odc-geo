@@ -266,6 +266,13 @@ def test_odc_extension(xx_epsg4326: xr.DataArray, geobox_epsg4326: GeoBox) -> No
     with pytest.raises(ValueError):
         _ = _xx.XX.odc.xdim
 
+    # no geobox - mask should fail
+    with pytest.raises(ValueError, match="affine GeoBox"):
+        _ = _xx.XX.odc.mask(geom.box(0, 0, 1, 1, "epsg:4326"))
+
+    # descriptor preserves docstrings on class-level access
+    assert ODCExtensionDa.reproject.__doc__ == xr_reproject.__doc__
+
 
 def test_odc_extension_ds(xx_epsg4326: xr.DataArray, geobox_epsg4326: GeoBox) -> None:
     gbox = geobox_epsg4326

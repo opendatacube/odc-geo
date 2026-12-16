@@ -33,7 +33,7 @@ from typing import (
     overload,
 )
 
-if TYPE_CHECKING:
+if TYPE_CHECKING:  # pragma: no cover
     from typing import Self
 
 import numpy

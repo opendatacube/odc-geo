@@ -64,6 +64,9 @@ def test_write_cog(gbox: GeoBox, tmp_path: Path) -> None:
     with rio_open(fname) as ds:
         assert ds.read(1) is not None
 
+    with pytest.raises(ValueError, match="Need geo-registered array"):
+        img.isel(y=0).odc.write_cog(":mem:")
+
 
 @pytest.mark.parametrize(
     ["scales", "offsets", "units"],
