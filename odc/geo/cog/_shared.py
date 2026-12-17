@@ -183,6 +183,8 @@ def compute_cog_spec(
 
     if pad > 0:
         data_shape = shape_(data_shape.map(lambda d: align_up(d, pad)))
+    # No more overviews than the short side can halve into
+    n = min(n, max(min(data_shape.shape).bit_length() - 1, 0))
     return (data_shape, tile_shape, n)
 
 

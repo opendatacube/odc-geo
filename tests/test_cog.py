@@ -173,6 +173,24 @@ def test_cog_spec(
 
 
 @pytest.mark.parametrize(
+    ("shape", "tshape", "max_pad", "n_expect"),
+    [
+        pytest.param((100_000, 3), (256, 256), 0, 1, id="unpadded-thin-capped"),
+        pytest.param((8000, 40), (512, 512), 0, 4, id="unpadded-not-capped"),
+        pytest.param((100_000, 3), (256, 256), None, 9, id="padded-never-capped"),
+    ],
+)
+def test_cog_spec_overview_cap(
+    shape: Tuple[int, int],
+    tshape: Tuple[int, int],
+    max_pad: Optional[int],
+    n_expect: int,
+) -> None:
+    _, _, nlevels = compute_cog_spec(shape, tshape, max_pad=max_pad)
+    assert nlevels == n_expect
+
+
+@pytest.mark.parametrize(
     "gbox",
     [
         gbox_globe.zoom_to(shape)
@@ -547,20 +565,24 @@ def test_cog_with_dask_smoke_test(gbox: GeoBox, tmp_path: Path, dtype) -> None:
         pytest.param((40, 8000), 512, id="one-block-tall"),
         pytest.param((300, 40), 16, id="padding-past-several-blocks"),
         pytest.param((512, 16), 64, id="one-pixel-wide-last-overview"),
+        pytest.param((20000, 5), 512, id="too-thin-for-all-overviews"),
     ],
 )
+@pytest.mark.parametrize("tight", [False, True], ids=["padded", "tight"])
 def test_cog_with_dask_narrow_raster(
-    gbox: GeoBox, tmp_path: Path, shape: tuple[int, int], chunks: int
+    gbox: GeoBox, tmp_path: Path, shape: tuple[int, int], chunks: int, tight: bool
 ) -> None:
     ny, nx = shape
     data = da.arange(ny * nx, dtype="float32").reshape(shape).rechunk(chunks)
     img = wrap_xr(data, gbox.zoom_to(shape), nodata=-9999)
 
     fname = tmp_path / "cog.tif"
-    save_cog_with_dask(img, fname).compute()
+    save_cog_with_dask(img, fname, tight=tight).compute()
 
     with rio_open(fname) as src:
         got = src.read(1)
+    if tight:
+        assert got.shape == shape
     np.testing.assert_array_equal(got[:ny, :nx], img.values)
     assert (got[ny:, :] == -9999).all() and (got[:, nx:] == -9999).all()
 
@@ -584,6 +606,59 @@ def test_cog_with_dask_narrow_raster_bands(
 
     with rio_open(fname) as src:
         np.testing.assert_array_equal(src.read()[:, :ny, :nx], expected)
+
+
+def test_cog_with_dask_default_pads(gbox: GeoBox, tmp_path: Path) -> None:
+    fname = tmp_path / "cog.tif"
+    img = xr_zeros(gbox.zoom_to((201, 205)), "float32", chunks=64)
+    save_cog_with_dask(img, fname).compute()
+
+    with rio_open(fname) as src:
+        n_overviews = len(src.overviews(1))
+        assert n_overviews > 0
+        assert all(n % 2**n_overviews == 0 for n in src.shape)
+
+
+@pytest.mark.parametrize("chunks", [64, -1], ids=["64", "one-chunk"])
+def test_cog_with_dask_tight_keeps_grid(
+    gbox: GeoBox, tmp_path: Path, chunks: int
+) -> None:
+    gbox = gbox.zoom_to((201, 205))
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(
+        xr_zeros(gbox, "float32", chunks=chunks), fname, tight=True
+    ).compute()
+
+    with rio_open(fname) as src:
+        assert src.shape == gbox.shape.yx
+        assert src.transform == gbox.transform
+        n_overviews = len(src.overviews(1))
+    assert n_overviews > 0
+    for level in range(n_overviews):
+        with rio_open(fname, overview_level=level) as ovr:
+            assert ovr.shape == (201 >> (level + 1), 205 >> (level + 1))
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_cog_with_dask_tight_overview_georef(
+    gbox: GeoBox, tmp_path: Path, axis: str
+) -> None:
+    zeros = xr_zeros(gbox.zoom_to((201, 205)), "float64", chunks=64)
+    fname = tmp_path / "cog.tif"
+    save_cog_with_dask(
+        zeros + zeros[axis], fname, tight=True, overview_resampling="average"
+    ).compute()
+
+    with rio_open(fname) as src:
+        n_overviews = len(src.overviews(1))
+    assert n_overviews > 0
+    for level in range(n_overviews):
+        with rio_open(fname, overview_level=level) as ovr:
+            rows, cols = np.mgrid[0 : ovr.height, 0 : ovr.width] + 0.5
+            xs, ys = ovr.transform * (cols, rows)
+            pixel = abs(ovr.transform.a if axis == "x" else ovr.transform.e)
+            err = np.abs(ovr.read(1) - (xs if axis == "x" else ys)) / pixel
+        assert err.max() < 0.01
 
 
 @pytest.mark.parametrize(
