@@ -216,6 +216,9 @@ def _make_empty_cog(
         if idx == 0:
             kw = {**opts_common, "extratags": extratags}
         else:
+            # Each overview is the level above halved. Halving here, rather than after
+            # writing a level, avoids halving past the last level, which divides by
+            # zero once a side is 1 px.
             im_shape = im_shape.shrink2()
             if gbox is not None:
                 gbox = gbox.zoom_to(im_shape)
