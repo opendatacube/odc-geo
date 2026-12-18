@@ -133,6 +133,7 @@ def _make_empty_cog(
     predictor: Union[int, bool, Unset] = Unset(),
     blocksize: Union[int, list[Union[int, tuple[int, int]]]] = 2048,
     bigtiff: bool = True,
+    max_pad: Optional[int] = None,
     **kw,
 ) -> tuple[CogMeta, memoryview]:
     # pylint: disable=import-outside-toplevel,import-error
@@ -197,7 +198,7 @@ def _make_empty_cog(
         return (nsamples, *shape.shape)
 
     tsz = norm_blocksize(blocksize[-1])
-    im_shape, _, nlevels = compute_cog_spec(im_shape, tsz)
+    im_shape, _, nlevels = compute_cog_spec(im_shape, tsz, max_pad=max_pad)
 
     extratags: list[tuple[int, int, int, Any]] = []
     if gbox is not None:
@@ -660,6 +661,7 @@ def save_cog_with_dask(
     azure: Optional[dict[str, Any]] = None,
     client: Any = None,
     stats: bool | int = True,
+    tight: bool = False,
     **kw,
 ) -> Any:
     """
@@ -704,6 +706,12 @@ def save_cog_with_dask(
     :param client: Dask client.
     :param stats: Set to `False` to disable stats computation. If `True`, uses a
                   mid-level layer to compute stats.
+    :param tight: Don't pad the image, so the output keeps the input's shape and
+                  transform. Each overview is then the level above halved and rounded
+                  down, covering the same extent, so the shrink between levels is not
+                  exactly 2: readers must derive each overview's transform from its
+                  size, as GDAL and rasterio do. Overview tiles read more blocks of
+                  the level above, and thin rasters get fewer overviews.
 
     :returns: Dask delayed.
     """
@@ -754,6 +762,7 @@ def save_cog_with_dask(
         compressionargs=compressionargs,
         blocksize=blocksize,
         bigtiff=bigtiff,
+        max_pad=0 if tight else None,
         nodata=xx_odc.nodata,
         gdal_metadata=gdal_metadata,
         **kw,
