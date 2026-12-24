@@ -4,8 +4,9 @@ import xarray as xr
 
 from odc.geo._interop import is_dask_collection
 from odc.geo._rgba import is_rgb
+from odc.geo.geobox import GeoBox
 from odc.geo.testutils import daskify
-from odc.geo.xr import ODCExtensionDa, ODCExtensionDs
+from odc.geo.xr import ODCExtensionDa, ODCExtensionDs, wrap_xr
 
 try:
     import matplotlib
@@ -143,3 +144,29 @@ def test_rgba(ocean_raster_ds: xr.Dataset) -> None:
     with pytest.raises(ValueError):
         # expect 2d/3d inputs
         _ = xx.red[0].odc.compress()
+
+
+@pytest.mark.skipif(matplotlib is None, reason="Needs matplotlib")
+@pytest.mark.parametrize("dtype", ["uint8", "int16", "float32"])
+def test_colorize_norm(dtype) -> None:
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+
+    # classes 1, 2-4 and 5+, 0 is nodata
+    cmap = ListedColormap(["#ff0000", "#00ff00", "#0000ff"])
+    norm = BoundaryNorm([1, 2, 5, 9], cmap.N)
+    gbox = GeoBox.from_bbox((0, 0, 4, 1), "epsg:4326", resolution=1)
+    xx = wrap_xr(np.asarray([[0, 1, 4, 5]], dtype=dtype), gbox, nodata=0)
+
+    cc = xx.odc.colorize(cmap, norm=norm)
+    assert cc.dtype == "uint8"
+    assert cc.odc.geobox == gbox
+    assert cc.data[0, 0, 3] == 0
+    assert cc.data[0, 1:].tolist() == [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+    ]
+
+    _cc = xx.chunk({"longitude": 2}).odc.colorize(cmap, norm=norm)
+    assert is_dask_collection(_cc) is True
+    np.testing.assert_array_equal(_cc.compute().data, cc.data)

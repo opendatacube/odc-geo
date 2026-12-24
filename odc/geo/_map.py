@@ -70,6 +70,7 @@ def add_to(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     robust: Optional[bool] = None,
+    norm: Optional[Any] = None,
     # passed to ImageOverlay constructor
     **kw,
 ) -> Any:
@@ -109,6 +110,7 @@ def add_to(
     :param vmin: Used with matplotlib colormaps
     :param vmax: Used with matplotlib colormaps
     :param robust: Used with matplotlib colormaps, ``vmin=2%, vmax=98%``
+    :param norm: Used with matplotlib colormaps instead of ``vmin``, ``vmax`` and ``robust``
 
     :raises ValueError: when map object is not understood
     :return: ImageLayer that was added to a map
@@ -156,7 +158,15 @@ def add_to(
         xx = xx.odc.reproject(gbox, resampling=resampling)
 
     if not is_rgb(xx):  # type: ignore[arg-type] # as reproject() return type hint is wrong
-        xx = colorize(xx, cmap=cmap, clip=clip, vmin=vmin, vmax=vmax, robust=robust)
+        xx = colorize(
+            xx,
+            cmap=cmap,
+            clip=clip,
+            vmin=vmin,
+            vmax=vmax,
+            robust=robust,
+            norm=norm,
+        )
 
     compress_opts = [fmt]
     for opt in ["zlevel", "quality"]:
@@ -237,7 +247,8 @@ def explore(
     :param map_kwds:
         Additional keyword arguments to pass to :py:class:`folium.Map`.
     :param kwargs:
-        Additional keyword arguments to pass to ``.odc.add_to()``.
+        Additional keyword arguments to pass to ``.odc.add_to()``, for
+        example ``norm=`` for matplotlib normalization.
 
     :return: A :py:mod:`folium` map containing the plotted xarray data.
     """

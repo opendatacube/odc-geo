@@ -178,6 +178,7 @@ def _matplotlib_colorize(
     vmax=None,
     nodata: Nodata = None,
     robust: bool = False,
+    norm=None,
 ):
     from matplotlib import colormaps
     from matplotlib.colors import Normalize
@@ -188,6 +189,10 @@ def _matplotlib_colorize(
 
     if nodata is not None:
         x = np.where(x == nodata, np.float32("nan"), x)
+
+    if norm is not None:
+        # not all norms propagate nan, so mask those pixels to keep them transparent
+        return cmap(norm(np.ma.masked_invalid(x)), bytes=True)
 
     if robust:
         if x.dtype.kind != "f":
@@ -218,6 +223,7 @@ def colorize(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     robust: Optional[bool] = None,
+    norm: Optional[Any] = None,
 ) -> xr.DataArray:
     """
     Apply colormap to data.
@@ -230,7 +236,8 @@ def colorize(
     .. note::
 
        When using matplotlib colormaps with Dask inputs one must configure
-       vmin/vmax to ensure all chunks are colorized consistently.
+       vmin/vmax, or supply ``norm`` with limits set, to ensure all chunks are
+       colorized consistently.
 
 
     :param x: Input xarray data array (can be Dask)
@@ -238,6 +245,8 @@ def colorize(
     :param vmin: Valid range to colorize
     :param vmax: Valid range to colorize
     :param robust: Use percentiles for clamping ``vmin=2%, vmax=98%``
+    :param norm: Matplotlib normalization, e.g. :py:class:`matplotlib.colors.BoundaryNorm`, used
+       with matplotlib colormaps instead of ``vmin``, ``vmax`` and ``robust``
     :param attrs: xarray attributes table, if not supplied input attributes are copied across
     :param clip: If ``True`` clip values from ``x`` to be in the safe range for ``cmap``.
     """
@@ -276,6 +285,7 @@ def colorize(
             vmax=vmax,
             nodata=x.odc.nodata,
             robust=robust,
+            norm=norm,
         )
         nc, cmap_dtype = 4, "uint8"
 
@@ -299,7 +309,7 @@ def colorize(
             _impl,
             x.data,
             _cmap,
-            name=f"colorize-{tokenize(x, _cmap, clip, vmin, vmax, robust)}",
+            name=f"colorize-{tokenize(x, _cmap, clip, vmin, vmax, robust, norm)}",
             meta=np.ndarray((), cmap_dtype),
             chunks=(*x.chunks, (nc,)),
             new_axis=[x.data.ndim],
