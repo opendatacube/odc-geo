@@ -735,6 +735,35 @@ def test_geobox_anchor(gbox, expected_anchor) -> None:
     assert gbox.anchor == expected_anchor
 
 
+@pytest.mark.parametrize("ry", [-100, 100])
+@pytest.mark.parametrize("rx", [-100, 100])
+@pytest.mark.parametrize("tx, ty", [(530, 1020), (-530, -1020), (500, 1000), (550, 50)])
+def test_from_bbox_anchor_roundtrip(tx, ty, rx, ry) -> None:
+    src = GeoBox((40, 50), Affine(rx, 0, tx, 0, ry, ty), epsg3857)
+    pix_bbox = src[3:20, 7:31].boundingbox.buffered(-10)
+
+    # should land on the source grid
+    for gbox in (
+        GeoBox.from_bbox(pix_bbox, resolution=src.resolution, anchor=src.anchor),
+        GeoBox.from_geopolygon(
+            pix_bbox.polygon, resolution=src.resolution, anchor=src.anchor
+        ),
+        GeoBox.from_geopolygon(
+            pix_bbox.polygon, resolution=src.resolution, align=src.alignment
+        ),
+    ):
+        assert gbox.shape == (17, 24)
+        assert gbox.affine.almost_equals(src[3:20, 7:31].affine)
+
+
+def test_from_bbox_anchor_roundtrip_shape() -> None:
+    src = GeoBox((40, 50), Affine(100, 0, 530, 0, -100, 1020), epsg3857)
+    gbox = GeoBox.from_bbox(src.boundingbox, shape=src.shape, anchor=src.anchor)
+
+    assert gbox.shape == src.shape
+    assert gbox.affine.almost_equals(src.affine)
+
+
 @pytest.mark.parametrize(
     "gbox",
     [
