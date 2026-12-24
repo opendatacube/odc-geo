@@ -93,3 +93,15 @@ def test_explore_xr(ocean_raster: xr.DataArray, ocean_raster_ds: xr.Dataset) -> 
     # Verify that error is raised if a timeseries is passed
     with pytest.raises(ValueError):
         xr.concat([ocean_raster, ocean_raster], dim="time").odc.explore()
+
+
+@pytest.mark.skipif(have.folium is False, reason="No folium installed")
+def test_explore_norm(ocean_raster: xr.DataArray) -> None:
+    colors = pytest.importorskip("matplotlib.colors")
+
+    xx = ocean_raster.astype("uint8")
+    norm = colors.BoundaryNorm([0, 1, 2], 2)
+    m = xx.odc.explore(cmap=colors.ListedColormap(["red", "blue"]), norm=norm)
+
+    # used to fail with: BoundaryNorm is not JSON serializable
+    assert "data:image/png" in m.get_root().render()
