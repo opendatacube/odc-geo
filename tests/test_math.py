@@ -21,6 +21,7 @@ from odc.geo.math import (
     is_nodata_empty,
     maybe_int,
     maybe_zero,
+    norm_xy,
     quasi_random_r2,
     resolution_from_affine,
     resolve_fill_value,
@@ -360,6 +361,21 @@ def test_poly2d(pts) -> None:
     xx, yy = p_(x_, y_)
     np.testing.assert_array_almost_equal(x, xx)
     np.testing.assert_array_almost_equal(y, yy)
+
+
+def test_poly2d_regular_grid() -> None:
+    # one of the points is exactly at the centroid
+    x, y = np.meshgrid(np.linspace(0, 100, 3), np.linspace(0, 100, 3))
+    pts = np.stack([x.ravel(), y.ravel()], axis=1)
+
+    pts_n, A = norm_xy(pts)
+    assert np.isfinite(pts_n).all()
+    np.testing.assert_almost_equal(pts_n.mean(axis=0), (0, 0))
+    np.testing.assert_almost_equal(np.hypot(*pts_n.T).mean(), 2**0.5)
+    np.testing.assert_array_almost_equal(pts_n, np.stack(apply_affine(A, *pts.T)).T)
+
+    p = Poly2d.fit(pts, pts * 10 + 3)
+    np.testing.assert_array_almost_equal(p(pts), pts * 10 + 3)
 
 
 def test_poly2d_not_enough_points() -> None:
