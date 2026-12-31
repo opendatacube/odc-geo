@@ -105,6 +105,17 @@ def _norm_anchor(anchor: GeoboxAnchor) -> Union[AnchorEnum, XY[float]]:
     }[anchor]
 
 
+def _anchor_to_offset(anchor: float, res: float) -> float:
+    """
+    Convert between ``GeoBox.anchor`` and pixel edge offset, for a single axis.
+
+    Anchor is the pixel coordinate of the CRS origin. Offset is the distance in pixels from the CRS
+    origin to a pixel edge. They have opposite signs when resolution is positive. This is its own
+    inverse.
+    """
+    return (1 - anchor) % 1 if res > 0 else anchor
+
+
 class GeoBoxBase:
     """
     Defines the location and resolution of a rectangular grid of data,
@@ -547,7 +558,8 @@ class GeoBox(GeoBoxBase):
         :param tight: Supplying ``tight=True`` turns off pixel snapping.
         :param anchor:
             By default, snaps grid such that pixel edges fall on X/Y axis. Ignored when tight mode is
-            used.
+            used. When given as ``XY``, it is the fractional pixel coordinate of the CRS origin, same
+            as :py:meth:`~odc.geo.geobox.GeoBoxBase.anchor`.
         :param tol:
             Fraction of a pixel that can be ignored, defaults to 1/100. Bounding box of the output
             geobox is allowed to be smaller than supplied bounding box by that amount.
@@ -597,8 +609,10 @@ class GeoBox(GeoBoxBase):
                 offx, nx = snap_grid(bbox.left, bbox.right, rx, None, tol=tol)
                 offy, ny = snap_grid(bbox.bottom, bbox.top, ry, None, tol=tol)
             else:
-                offx, nx = snap_grid(bbox.left, bbox.right, rx, _snap.x, tol=tol)
-                offy, ny = snap_grid(bbox.bottom, bbox.top, ry, _snap.y, tol=tol)
+                snap_x = _anchor_to_offset(_snap.x, rx)
+                snap_y = _anchor_to_offset(_snap.y, ry)
+                offx, nx = snap_grid(bbox.left, bbox.right, rx, snap_x, tol=tol)
+                offy, ny = snap_grid(bbox.bottom, bbox.top, ry, snap_y, tol=tol)
 
             affine = Affine.translation(offx, offy) @ Affine.scale(rx, ry)
             return GeoBox((ny, nx), crs=bbox.crs, affine=affine)
@@ -625,8 +639,10 @@ class GeoBox(GeoBoxBase):
         if _snap is None:
             offx, offy = bbox.left, bbox.top
         else:
-            offx, _ = snap_grid(bbox.left, bbox.right, rx, _snap.x, tol=tol)
-            offy, _ = snap_grid(bbox.bottom, bbox.top, ry, _snap.y, tol=tol)
+            snap_x = _anchor_to_offset(_snap.x, rx)
+            snap_y = _anchor_to_offset(_snap.y, ry)
+            offx, _ = snap_grid(bbox.left, bbox.right, rx, snap_x, tol=tol)
+            offy, _ = snap_grid(bbox.bottom, bbox.top, ry, snap_y, tol=tol)
 
         affine = Affine.translation(offx, offy) @ Affine.scale(rx, ry)
         return GeoBox((ny, nx), crs=bbox.crs, affine=affine)
@@ -677,7 +693,11 @@ class GeoBox(GeoBoxBase):
             else:
                 assert resolution is not None
                 resolution = res_(resolution)
-                anchor = xy_(ax / abs(resolution.x), ay / abs(resolution.y))
+                rx, ry = resolution.xy
+                anchor = xy_(
+                    _anchor_to_offset(ax / abs(rx), rx),
+                    _anchor_to_offset(ay / abs(ry), ry),
+                )
 
         if crs is None or isinstance(crs, Unset):
             crs = geopolygon.crs
